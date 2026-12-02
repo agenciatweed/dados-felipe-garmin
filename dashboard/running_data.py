@@ -31,6 +31,47 @@ def route_fit(path):
                         if valid_point(lat,lon):points.append([lat,lon])
     return points
 
+# Strictly faster than 08:59/km. Use elapsed time / distance, never the
+# arithmetic mean of instantaneous paces. Gaps over 30s are not interpolated.
+def active_totals(samples):
+    seconds=meters=0.0
+    previous=None
+    for timestamp,distance in samples:
+        if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in (timestamp,distance)):
+            previous=None
+            continue
+        if previous is not None:
+            dt=timestamp-previous[0];dm=distance-previous[1]
+            if 0<dt<=30 and dm>0 and dt*1000/dm<539:
+                seconds+=dt;meters+=dm
+        previous=(timestamp,distance)
+    return dict(activeSeconds=seconds,activeMeters=meters,activePace=seconds*1000/meters if meters else None)
+
+def active_details(details):
+    keys={x['key']:x['metricsIndex'] for x in details.get('metricDescriptors',[])}
+    t=keys.get('directTimestamp');d=keys.get('sumDistance')
+    if t is None or d is None:return active_totals([])
+    samples=[]
+    for row in details.get('activityDetailMetrics',[]):
+        values=row.get('metrics',[])
+        if max(t,d)>=len(values):continue
+        stamp=values[t]
+        samples.append((stamp/1000 if isinstance(stamp,(int,float)) else None,values[d]))
+    return active_totals(samples)
+
+def active_fit(path):
+    import fitdecode
+    samples=[]
+    with zipfile.ZipFile(path) as archive:
+        names=[n for n in archive.namelist() if n.lower().endswith('.fit')]
+        if not names:return active_totals([])
+        with fitdecode.FitReader(io.BytesIO(archive.read(names[0]))) as reader:
+            for frame in reader:
+                if isinstance(frame,fitdecode.FitDataMessage) and frame.name=='record':
+                    stamp=frame.get_value('timestamp',fallback=None)
+                    samples.append((stamp.timestamp() if isinstance(stamp,datetime) else None,frame.get_value('distance',fallback=None)))
+    return active_totals(samples)
+
 def normalize(a):
     kind=a.get('activityType',a.get('activityTypeDTO',{})).get('typeKey','').lower()
     name=a.get('activityName','Corrida')
@@ -43,7 +84,7 @@ def normalize(a):
     return dict(indoor=kind=='treadmill_running' or any(word in name.casefold() for word in ('esteira','treadmill')),id=str(a['activityId']),name=name,date=a.get('startTimeLocal',''),km=distance/1000,duration=duration,pace=1000/speed if speed>0 else duration/(distance/1000),hr=a.get('averageHR'),maxHr=a.get('maxHR'),cadence=a.get('averageRunningCadenceInStepsPerMinute'),elevation=a.get('elevationGain'),calories=a.get('calories'),route=[])
 
 def garmin_data(folder):
-    found={};routes={};covered=set();warnings=[];fetched=[]
+    found={};routes={};active={};covered=set();warnings=[];fetched=[]
     raw=folder/'dados_locais/raw'
     for path in sorted((raw/'activities').glob('*.json')):
         batch=load(path)
@@ -60,6 +101,7 @@ def garmin_data(folder):
         if a.get('activityId'):
             found.setdefault(str(a['activityId']),a)
             routes[str(a['activityId'])]=route_details(doc.get('details',{}))
+            active[str(a['activityId'])]=active_details(doc.get('details',{}))
             fetched.append(path.stat().st_mtime)
     runs=[]
     for aid,a in found.items():
@@ -70,6 +112,12 @@ def garmin_data(folder):
             summary=load(detail).get('summaryDTO',{})
             for dest,source in [('cadence','averageRunCadence'),('calories','calories'),('elevation','elevationGain')]:
                 if run.get(dest) is None:run[dest]=summary.get(source)
+        fit=raw/'download'/f'{aid}.zip'
+        totals=active.get(aid,active_totals([]))
+        if fit.exists():
+            try:totals=active_fit(fit)
+            except (ImportError,ValueError,OSError,zipfile.BadZipFile):pass
+        run.update(totals)
         points=routes.get(aid,[])
         # At most 1,200 real samples per run; always retain the last point.
         if len(points)>1200:
@@ -85,7 +133,7 @@ def garmin_data(folder):
         hrs=[r for r in items if isinstance(r['hr'],(int,float)) and r['hr']>0]
         first=date.fromisoformat(month+'-01');last=(first.replace(day=28)+timedelta(days=4)).replace(day=1)-timedelta(days=1)
         complete=all(str(first+timedelta(days=n)) in covered for n in range((last-first).days+1))
-        monthly.append(dict(month=month,totalKm=km,avgKm=km/len(items),count=len(items),pace=sum(r['pace']*r['km'] for r in items)/km,hr=sum(r['hr']*r['duration'] for r in hrs)/sum(r['duration'] for r in hrs) if hrs else None,complete=complete))
+        monthly.append(dict(month=month,totalKm=km,avgKm=km/len(items),count=len(items),activePace=sum(r['activeSeconds'] for r in items)*1000/sum(r['activeMeters'] for r in items) if sum(r['activeMeters'] for r in items)>0 else None,pace=sum(r['pace']*r['km'] for r in items)/km,hr=sum(r['hr']*r['duration'] for r in hrs)/sum(r['duration'] for r in hrs) if hrs else None,complete=complete))
     return runs,monthly,dict(days=sorted(covered),firstRun=runs[-1]['date'][:10] if runs else None,lastRun=runs[0]['date'][:10] if runs else None,sourceUpdatedAt=datetime.fromtimestamp(max(fetched),timezone.utc).isoformat() if fetched else None,warnings=warnings)
 
 
@@ -94,8 +142,8 @@ _signature=None
 _lock=threading.Lock()
 def running_data():
     global _cache,_signature
-    folders=[ROOT/'dados_locais/raw/activities',ROOT/'dados_locais/raw/activity',ROOT/'raw/activities']
-    signature=tuple((str(p),p.stat().st_mtime_ns,p.stat().st_size) for f in folders for p in sorted(f.glob('*.json')))
+    folders=[ROOT/'dados_locais/raw/activities',ROOT/'dados_locais/raw/activity',ROOT/'raw/activities',ROOT/'dados_locais/raw/download']
+    signature=tuple((str(p),p.stat().st_mtime_ns,p.stat().st_size) for f in folders for p in sorted(f.iterdir()) if p.suffix in {'.json','.zip'})
     with _lock:
         if _cache is None or signature!=_signature:
             runs,monthly,coverage=garmin_data(ROOT)
@@ -107,7 +155,7 @@ def running_data():
                     first=date.fromisoformat(key+'-01')
                     last=(first.replace(day=28)+timedelta(days=4)).replace(day=1)-timedelta(days=1)
                     complete=all(str(first+timedelta(days=n)) in coverage['days'] for n in range((last-first).days+1))
-                    if complete:months[key]=dict(month=key,totalKm=0,avgKm=None,count=0,pace=None,hr=None,complete=True)
+                    if complete:months[key]=dict(month=key,totalKm=0,avgKm=None,count=0,pace=None,activePace=None,hr=None,complete=True)
             _cache=dict(runs=runs,monthly=sorted(months.values(),key=lambda m:m['month']),coverage=coverage)
             _signature=signature
         return _cache

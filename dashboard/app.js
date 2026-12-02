@@ -38,7 +38,7 @@ const sportName=a=>sportNames[a.activityType?.typeKey] || label(a.activityType?.
 function totals(items){
  const distance=items.reduce((s,a)=>s+(a.distance||0),0), seconds=items.reduce((s,a)=>s+(a.duration||0),0);
  const runs=items.filter(running), rd=runs.reduce((s,a)=>s+(a.distance||0),0), rt=runs.reduce((s,a)=>s+(a.duration||0),0);
- return {count:items.length,distance,seconds,speed:rt>0?rd/rt:0};
+ return {count:items.length,distance,seconds,speed:rt>0?rd/rt:0,activeSpeed:(()=>{const meters=runs.reduce((s,a)=>s+(a.activeMeters||0),0),seconds=runs.reduce((s,a)=>s+(a.activeSeconds||0),0);return seconds>0?meters/seconds:0;})()};
 }
 function delta(current,previous){if(!state.previousAvailable)return 'Comparação indisponível';if(!previous)return current?'Sem base no período anterior':'Sem variação';const p=(current-previous)/previous*100;return `${p>0?'+':''}${num(p,0)}% em relação ao período anterior`;}
 function metric(name,value,unit,note){return `<div class="metric"><div class="metric-label">${esc(name)}</div><div class="metric-value">${esc(value)} <small>${esc(unit)}</small></div><div class="metric-note">${esc(note)}</div></div>`;}
@@ -50,14 +50,14 @@ function renderTraining(){
  $('.period-comparison>summary').textContent=state.previousAvailable?'Comparar com o período anterior':'Comparação após importar o período anterior';
  $('#metrics').classList.toggle('no-comparison',!state.previousAvailable);
  $('#filter-summary').textContent=`${dateBR(state.loadedRange.start)} — ${dateBR(state.loadedRange.end)}`;
- $('#metrics').innerHTML=metric('Distância acumulada',num(t.distance/1000,1),'km',delta(t.distance,p.distance))+metric('Tempo de treino',duration(t.seconds),'',delta(t.seconds,p.seconds))+metric('Atividades',num(t.count),'treinos',delta(t.count,p.count))+metric('Ritmo médio · corridas',pace(t.speed),t.speed?'/km':'',t.speed?'Ponderado pela distância e duração':'Sem corridas no período');
+ $('#metrics').innerHTML=metric('Distância acumulada',num(t.distance/1000,1),'km',delta(t.distance,p.distance))+metric('Tempo de treino',duration(t.seconds),'',delta(t.seconds,p.seconds))+metric('Atividades',num(t.count),'treinos',delta(t.count,p.count))+metric('Ritmo médio · corridas',pace(t.speed),t.speed?'/km':'',t.speed?'Ponderado pela distância e duração':'Sem corridas no período')+metric('Pace Ativo · corridas',pace(t.activeSpeed),t.activeSpeed?'/km':'',t.activeSpeed?'Apenas trechos abaixo de 8:59/km':'Sem amostras válidas no período');
  renderVolume(items);renderPace(items);
  $('#comparison').classList.toggle('unavailable',!state.previousAvailable);
  $('#comparison').innerHTML=[['Distância',t.distance/1000,p.distance/1000,'km'],['Tempo de treino',t.seconds/3600,p.seconds/3600,'h']].map(([name,a,b,unit])=>{const m=Math.max(a,b,1);return `<div class="compare-row"><div class="compare-label"><span>${name}</span><strong>${num(a,1)} ${unit}</strong></div>${state.previousAvailable?`<svg class="compare-track" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="compare-fill" width="${a/m*100}" height="5"/></svg><svg class="compare-track previous" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="compare-fill" width="${b/m*100}" height="5"/></svg>`:''}<div class="compare-caption">Anterior: ${state.previousAvailable?num(b,1)+' '+unit:'indisponível'}</div></div>`;}).join('');
  const search=$('#activity-search').value.toLocaleLowerCase('pt-BR');
  const visible=items.filter(a=>(a.activityName||'').toLocaleLowerCase('pt-BR').includes(search));
  $('#activity-count').textContent=`${visible.length}`;
- $('#activities').innerHTML=visible.map(a=>`<tr><td><button class="activity-link" data-activity="${esc(a.activityId)}">${esc(a.activityName||'Atividade sem título')}</button><div class="activity-sport"><span class="sport-mark"></span>${esc(sportName(a))}</div></td><td>${dateBR(a.startTimeLocal)}<div class="activity-sport">${esc((a.startTimeLocal||'').slice(11,16))}</div></td><td>${num((a.distance||0)/1000,2)} km</td><td>${duration(a.duration)}</td><td>${running(a)?pace(a.averageSpeed)+' /km':num((a.averageSpeed||0)*3.6,1)+' km/h'}</td><td>${a.averageHR>0?num(a.averageHR)+' bpm':'—'}</td><td>${typeof a.elevationGain==='number'?num(a.elevationGain)+' m':'—'}</td></tr>`).join('');
+ $('#activities').innerHTML=visible.map(a=>`<tr><td><button class="activity-link" data-activity="${esc(a.activityId)}">${esc(a.activityName||'Atividade sem título')}</button><div class="activity-sport"><span class="sport-mark"></span>${esc(sportName(a))}</div></td><td>${dateBR(a.startTimeLocal)}<div class="activity-sport">${esc((a.startTimeLocal||'').slice(11,16))}</div></td><td>${num((a.distance||0)/1000,2)} km</td><td>${duration(a.duration)}</td><td>${running(a)?pace(a.averageSpeed)+' /km':num((a.averageSpeed||0)*3.6,1)+' km/h'}</td><td>${running(a)&&Number.isFinite(a.activePace)&&a.activePace>0?pace(1000/a.activePace)+' /km':'—'}</td><td>${a.averageHR>0?num(a.averageHR)+' bpm':'—'}</td><td>${typeof a.elevationGain==='number'?num(a.elevationGain)+' m':'—'}</td></tr>`).join('');
  $('#activity-empty').hidden=visible.length>0;$('#activity-empty').textContent=search?'Nenhuma atividade corresponde à busca.':'Nenhuma atividade registrada nesta modalidade e período.';
  updateTableOverflow();
  $$('[data-activity]',$('#activities')).forEach(b=>b.addEventListener('click',()=>openActivity(b.dataset.activity)));
@@ -169,9 +169,11 @@ async function loadTraining(){
  const start=$('#start').value,end=$('#end').value,days=Math.round((new Date(end)-new Date(start))/86400000)+1;
  if(days<1||days>367){showError('Selecione um período válido de até 366 dias de intervalo.');$('#reload').disabled=false;return;}
  loading(1);try{
- const results=await Promise.allSettled([request('activities',{start,end}),request('activities',{start:isoShift(start,-days),end:isoShift(start,-1)})]);if(gen!==state.generation)return;
+ const results=await Promise.allSettled([request('activities',{start,end}),request('activities',{start:isoShift(start,-days),end:isoShift(start,-1)}),fetch('/api/running').then(async r=>{if(!r.ok)throw new Error('Pace Ativo indisponível');return r.json();})]);if(gen!==state.generation)return;
  if(results[0].status==='rejected')throw results[0].reason;
  state.loadedRange={start,end};state.trainingValid=true;state.activities=results[0].value.data||[];const currentPartial=results[0].value.coverage?.complete===false;state.previousAvailable=results[1].status==='fulfilled'&&results[1].value.coverage?.complete!==false&&results[0].value.coverage?.complete!==false;state.previous=state.previousAvailable?(results[1].value.data||[]):[];
+ const activeRuns=new Map((results[2].status==='fulfilled'?results[2].value.runs:[]).map(r=>[String(r.id),r]));
+ for(const a of [...state.activities,...state.previous]){const r=activeRuns.get(String(a.activityId));a.activePace=r?.activePace??null;a.activeMeters=r?.activeMeters??0;a.activeSeconds=r?.activeSeconds??0;}
  if(currentPartial)showError('Importação em andamento: este período contém apenas os dados já salvos. Totais e comparação estão incompletos.',true);else if(!state.previousAvailable)showError('');
  const selectedSport=$('#sport').value;const sports=[...new Map([...state.activities,...state.previous].map(a=>[a.activityType?.typeKey,sportName(a)])).entries()].filter(([k])=>k);
  $('#sport').innerHTML='<option value="">Todas as modalidades</option>'+sports.map(([k,v])=>`<option value="${esc(k)}">${esc(v)}</option>`).join('');if(sports.some(([k])=>k===selectedSport))$('#sport').value=selectedSport;
@@ -216,14 +218,14 @@ $('#show-imported').addEventListener('click',()=>{const a=state.sync?.activities
 $('#open-collection').addEventListener('click',()=>{$('#collection-panel').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});$('#collection-panel').focus({preventScroll:true});});
 $$('[data-volume]').forEach(button=>button.addEventListener('click',()=>{state.volumeMode=button.dataset.volume;$$('[data-volume]').forEach(b=>{const active=b===button;b.classList.toggle('selected',active);b.setAttribute('aria-pressed',String(active));});if(state.trainingValid)renderVolume(filtered(state.activities),true);}));
 function renderPace(items){
- const target=$('#pace-chart');const runs=items.filter(a=>running(a)&&a.averageSpeed>0&&Number.isFinite(Date.parse((a.startTimeLocal||'').slice(0,19)+'Z'))).sort((a,b)=>(a.startTimeLocal||'').localeCompare(b.startTimeLocal||''));
- if(!runs.length){$('#pace-inspector').hidden=true;target.innerHTML='<div class="empty">O ritmo aparecerá quando houver corridas com velocidade registrada.</div>';return;}
+ const target=$('#pace-chart');const runs=items.filter(a=>running(a)&&Number.isFinite(a.activePace)&&a.activePace>0&&Number.isFinite(Date.parse((a.startTimeLocal||'').slice(0,19)+'Z'))).sort((a,b)=>(a.startTimeLocal||'').localeCompare(b.startTimeLocal||''));
+ if(!runs.length){$('#pace-inspector').hidden=true;target.innerHTML='<div class="empty">O Pace Ativo aparecerá quando houver corridas com amostras válidas abaixo de 8:59/km.</div>';return;}
  const width=Math.max(target.clientWidth,260),height=300,left=42,right=16,top=24,bottom=36,pw=width-left-right,ph=height-top-bottom;
- const values=runs.map(a=>1000/a.averageSpeed),low=Math.floor(Math.min(...values)/60)*60,high=Math.max(low+60,Math.ceil(Math.max(...values)/60)*60);
+ const values=runs.map(a=>a.activePace),low=Math.floor(Math.min(...values)/60)*60,high=Math.max(low+60,Math.ceil(Math.max(...values)/60)*60);
  const label=v=>{const seconds=Math.round(v);return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;};
  const times=runs.map(a=>Date.parse((a.startTimeLocal||'').slice(0,19)+'Z')),span=times.at(-1)-times[0];
  const points=runs.map((a,i)=>({a,v:values[i],x:left+(span>0?(times[i]-times[0])/span*pw:pw/2),y:top+(high-values[i])/(high-low)*ph}));
- let svg=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Ritmo médio por corrida, em minutos por quilômetro"><title>${esc(points.map(p=>dateBR(p.a.startTimeLocal)+': '+label(p.v)+' por km').join('; '))}</title>`;
+ let svg=`<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Pace Ativo por corrida, em minutos por quilômetro"><title>${esc(points.map(p=>dateBR(p.a.startTimeLocal)+': '+label(p.v)+' por km').join('; '))}</title>`;
  for(let i=0;i<=3;i++){const v=low+(high-low)*i/3,y=top+ph-i/3*ph;svg+=`<line x1="${left}" x2="${width-right}" y1="${y}" y2="${y}" stroke="#303442"/><text x="${left-8}" y="${y+4}" text-anchor="end">${label(v)}</text>`;}
  svg+=`<polyline points="${points.map(p=>p.x+','+p.y).join(' ')}" fill="none" stroke="#08ffb1" stroke-width="2"/>`;
  points.forEach((p,i)=>{svg+=`<circle class="pace-point chart-mark" data-key="${esc(p.a.activityId)}" cx="${p.x}" cy="${p.y}" r="4" fill="#0b0c13" stroke="#08ffb1" stroke-width="2"><title>${dateBR(p.a.startTimeLocal)} · ${label(p.v)} /km</title></circle>`;if(i===0||i===points.length-1)svg+=`<text x="${p.x}" y="${height-10}" text-anchor="${i===0?'start':'end'}">${dateBR(p.a.startTimeLocal).slice(0,5)}</text>`;});

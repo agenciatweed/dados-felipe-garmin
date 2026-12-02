@@ -46,7 +46,7 @@ function renderCharts(){
  const values=chartMonths();
  if(!values.length){$('#running-charts').innerHTML='<p class="empty">A evolução aparecerá após a primeira coleta Garmin.</p>';return;}
  $('#running-chart-coverage').textContent=`${month(values[0].month)} a ${month(values.at(-1).month)} · pontos atenuados indicam mês incompleto. Lacunas indicam ausência de coleta.`;
- $('#running-charts').innerHTML=[['volume','Distância','km','totalKm',v=>num(v)+' km'],['pace','Pace médio','min/km','pace',v=>pace(v)+'/km'],['hr','FC média','bpm','hr',v=>num(v,0)+' bpm']].map(([id,title,unit,key,fmt])=>{
+ $('#running-charts').innerHTML=[['volume','Distância','km','totalKm',v=>num(v)+' km'],['pace','Pace Ativo','min/km','activePace',v=>pace(v)+'/km'],['hr','FC média','bpm','hr',v=>num(v,0)+' bpm']].map(([id,title,unit,key,fmt])=>{
   const width=Math.max(300,Math.round($('#running-charts').clientWidth)),height=156,left=34,right=8,top=10,bottom=28,plot=width-left-right,ph=height-top-bottom;
   const actual=values.filter(v=>!v.missing&&Number.isFinite(v[key]));
   if(!actual.length)return `<section class="chart-block"><div class="chart-title"><h3>${title}</h3><span>${unit}</span></div><p class="empty">Sem dados coletados.</p></section>`;
@@ -481,11 +481,31 @@ async function showMap(route,id){
   $('#running-map-status').textContent='Trajeto GPS sobre Google Maps. Use dois dedos para mover o mapa no celular.';
  }catch(error){if(selectedRun===id&&$('#running-dialog').open){$('#running-map').hidden=true;$('#running-route').hidden=false;$('#running-map-status').textContent=error.message+' O traçado local continua disponível abaixo.';}}
 }
+function predictionPace(runs,days,today){
+ const end=new Date(today+'T00:00:00Z');const start=new Date(end);start.setUTCDate(start.getUTCDate()-(days-1));
+ const selected=runs.filter(r=>{const d=new Date(r.date.slice(0,10)+'T00:00:00Z');return d>=start&&d<=end&&r.activeMeters>0&&r.activeSeconds>0;});
+ const meters=selected.reduce((sum,r)=>sum+r.activeMeters,0),seconds=selected.reduce((sum,r)=>sum+r.activeSeconds,0);
+ return {pace:meters>0?seconds*1000/meters:null,count:selected.length};
+}
+function predictionTime(seconds){
+ const n=Math.round(seconds);return n>=3600?`${Math.floor(n/3600)}h ${String(Math.floor(n%3600/60)).padStart(2,'0')}min ${String(n%60).padStart(2,'0')}s`:`${Math.floor(n/60)}min ${String(n%60).padStart(2,'0')}s`;
+}
+function renderPredictions(){
+ const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(new Date());
+ const recent=predictionPace(data.runs,30,today),baseline=predictionPace(data.runs,90,today);
+ $('#running-prediction-source').textContent=`Pace Ativo · últimos 30 dias · ${recent.count} corridas. Comparação com os últimos 90 dias, incluindo os 30 mais recentes.`;
+ $('#running-predictions').innerHTML=[['400 m',.4],['1 km',1],['5 km',5],['10 km',10/.9]].map(([label,factor])=>{
+  const time=recent.pace===null?null:recent.pace*factor,reference=baseline.pace===null?null:baseline.pace*factor;
+  let change='Sem referência de 90 dias',tone='';
+  if(time!==null&&reference!==null){const diff=reference-time,percent=diff/reference*100;tone=diff>0?'improved':diff<0?'slower':'';change=Math.abs(diff)<.5?'→ Sem variação':`${diff>0?'↑':'↓'} ${num(Math.abs(percent),1)}% · ${predictionTime(Math.abs(diff))} ${diff>0?'a menos':'a mais'}`;}
+  return `<div class="prediction"><h3>${label}</h3><strong>${time===null?'—':predictionTime(time)}</strong><p class="prediction-change ${tone}">${time===null?'Sem amostras nos últimos 30 dias':change}</p></div>`;
+ }).join('');
+}
 async function load(){
  if(loading)return;loading=true;$('#running-refresh').disabled=true;
  try{
   const response=await fetch('/api/running');if(!response.ok)throw Error();data=await response.json();
-  renderRuns();renderCharts();$('#running-error').hidden=true;
+  renderRuns();renderCharts();renderPredictions();$('#running-error').hidden=true;
  }catch{$('#running-error').hidden=false;$('#running-error').textContent='Não foi possível ler as corridas locais. Use Recarregar dados para tentar novamente.';}
  finally{loading=false;$('#running-refresh').disabled=false;}
 }
@@ -493,7 +513,7 @@ async function openRun(id){
  const r=data.runs.find(x=>x.id===id);if(!r)return;selectedRun=id;
  $('#running-detail-title').textContent=r.name;
  $('#running-detail-date').textContent=date(r.date)+' · '+r.date.slice(11,16);
- $('#running-detail-metrics').innerHTML=[['Distância',num(r.km,2)+' km'],['Duração',duration(r.duration)],['Pace médio',pace(r.pace)+'/km'],['FC média',num(r.hr,0)+' bpm'],['FC máxima',num(r.maxHr,0)+' bpm'],['Cadência',num(r.cadence,0)+' ppm'],['Elevação',num(r.elevation,0)+' m'],['Energia',num(r.calories,0)+' kcal']].map(([k,v])=>`<div><dt>${k}</dt><dd>${escape(v)}</dd></div>`).join('');
+ $('#running-detail-metrics').innerHTML=[['Distância',num(r.km,2)+' km'],['Duração',duration(r.duration)],['Pace médio',pace(r.pace)+'/km'],['FC média',num(r.hr,0)+' bpm'],['FC máxima',num(r.maxHr,0)+' bpm'],['Cadência',num(r.cadence,0)+' ppm'],['Pace Ativo',Number.isFinite(r.activePace)?pace(r.activePace)+'/km':'—'],['Energia',num(r.calories,0)+' kcal']].map(([k,v])=>`<div><dt>${k}</dt><dd>${escape(v)}</dd></div>`).join('');
  $('#running-map').hidden=true;$('#running-route').hidden=false;
  $('#running-route').replaceChildren();$('#running-map-status').textContent='Lendo percurso GPS do arquivo local…';
  $('#running-dialog').showModal();
