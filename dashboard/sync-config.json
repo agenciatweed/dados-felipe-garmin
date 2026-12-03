@@ -1,7 +1,7 @@
 {
   "history_start": "2025-10-01",
-  "request_interval_seconds": 8,
-  "jitter_seconds": 2,
+  "request_interval_seconds": 30,
+  "jitter_seconds": 10,
   "max_requests_per_run": 300,
   "max_run_minutes": 25,
   "history_interval_seconds": 1800,

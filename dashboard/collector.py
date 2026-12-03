@@ -154,6 +154,7 @@ class PacedSession(requests.Session):
         self.store.set('last_request_at', self.wall())
         self.store.set('heartbeat', local_now().isoformat())
         response = super().send(request, **kwargs)
+        self.store.set('last_request_at', self.wall())
         self.retry_delay = retry_after(response.headers.get('Retry-After'), self.wall())
         return response
 
@@ -288,6 +289,16 @@ def run_once(store, cfg, api_factory=None, wall=time.time, progress=None):
         except BudgetReached:
             store.set('state', 'budget_reached')
         except HttpError as exc:
+            # This outer handler includes authentication errors before any job.
+            # Persist only the numeric status and a fixed message; no response,
+            # URL, headers or credentials are retained.
+            code = int(exc.status_code)
+            at = local_now().isoformat()
+            message = f'Garmin HTTP {code} na preparação/autenticação. Dados locais preservados.'
+            with store.connect() as db:
+                db.execute('INSERT OR REPLACE INTO failures VALUES (?,?,?,?,?)', ('authentication', at, code, message, at))
+            if progress:
+                progress(message)
             if exc.status_code == 429 or exc.status_code >= 500:
                 delay = max(paced.retry_delay, cfg['retry_cooldown_seconds'])
                 store.set('cooldown_until', wall()+delay)
