@@ -72,6 +72,21 @@ def active_fit(path):
                     samples.append((stamp.timestamp() if isinstance(stamp,datetime) else None,frame.get_value('distance',fallback=None)))
     return active_totals(samples)
 
+def cached_active_fit(path):
+    from local_store import atomic_write
+    stat=path.stat()
+    signature=[stat.st_mtime_ns,stat.st_size]
+    cache=path.parents[2]/'derived'/'active_totals'/f'{path.stem}.json'
+    try:
+        saved=load(cache)
+        if saved.get('signature')==signature:
+            return saved['totals']
+    except (OSError,ValueError,KeyError):
+        pass
+    totals=active_fit(path)
+    atomic_write(cache,json.dumps(dict(signature=signature,totals=totals)).encode())
+    return totals
+
 def normalize(a):
     kind=a.get('activityType',a.get('activityTypeDTO',{})).get('typeKey','').lower()
     name=a.get('activityName','Corrida')
@@ -115,7 +130,7 @@ def garmin_data(folder):
         fit=raw/'download'/f'{aid}.zip'
         totals=active.get(aid,active_totals([]))
         if fit.exists():
-            try:totals=active_fit(fit)
+            try:totals=cached_active_fit(fit)
             except (ImportError,ValueError,OSError,zipfile.BadZipFile):pass
         run.update(totals)
         points=routes.get(aid,[])
